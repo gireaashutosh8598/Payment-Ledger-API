@@ -1,15 +1,15 @@
+using System.Text;
+using System.Text.Json.Serialization;
 using AutomatedFinancialLedgerAPI.Data;
 using AutomatedFinancialLedgerAPI.Middleware;
-using AutomatedFinancialLedgerAPI.Repositories;
 using AutomatedFinancialLedgerAPI.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Serilog;
-using System.Text;
 
-// ── Serilog bootstrap ──────────────────────────────────────────────────────────
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
     .CreateBootstrapLogger();
@@ -18,232 +18,164 @@ try
 {
     var builder = WebApplication.CreateBuilder(args);
 
-    // Serilog from appsettings
-    builder.Host.UseSerilog((ctx, lc) =>
-        lc.ReadFrom.Configuration(ctx.Configuration));
+    builder.Host.UseSerilog((context, loggerConfiguration) =>
+        loggerConfiguration.ReadFrom.Configuration(context.Configuration));
 
-    // ── Controllers & API explorer ────────────────────────────────────────────
-    builder.Services.AddControllers();
+    builder.Services.AddControllers()
+        .AddJsonOptions(options =>
+            options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
     builder.Services.AddEndpointsApiExplorer();
 
-    // ── Swagger + JWT UI ──────────────────────────────────────────────────────
-    builder.Services.AddSwaggerGen(c =>
+    builder.Services.AddSwaggerGen(options =>
     {
-        c.SwaggerDoc("v1", new OpenApiInfo
+        options.SwaggerDoc("v1", new OpenApiInfo
         {
-            Title       = "Automated Financial Ledger API",
-            Version     = "v1",
-            Description = "Production-grade RESTful API for double-entry financial transactions — C# / .NET 8 / EF Core / SQL Server / JWT RBAC"
+            Title = "Automated Financial Ledger API",
+            Version = "v1",
+            Description = "REST API for secure double-entry financial ledger operations."
         });
-        c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+
+        options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
         {
-            Description = "JWT Authorization header.  Example: \"Bearer {token}\"",
-            Name        = "Authorization",
-            In          = ParameterLocation.Header,
-            Type        = SecuritySchemeType.ApiKey,
-            Scheme      = "Bearer"
+            Description = "JWT Bearer token. Example: Bearer {token}",
+            Name = "Authorization",
+            In = ParameterLocation.Header,
+            Type = SecuritySchemeType.Http,
+            Scheme = "bearer",
+            BearerFormat = "JWT"
         });
-        c.AddSecurityRequirement(new OpenApiSecurityRequirement
+
+        options.AddSecurityRequirement(new OpenApiSecurityRequirement
         {
             {
                 new OpenApiSecurityScheme
                 {
                     Reference = new OpenApiReference
-                        { Type = ReferenceType.SecurityScheme, Id = "Bearer" }
+                    {
+                        Type = ReferenceType.SecurityScheme,
+                        Id = "Bearer"
+                    }
                 },
                 Array.Empty<string>()
             }
         });
     });
 
-    // ── Database (EF Core / SQL Server) ───────────────────────────────────────
-    builder.Services.AddDbContext<AppDbContext>(options =>
-        options.UseSqlServer(
-            builder.Configuration.GetConnectionString("DefaultConnection"),
-            sql => sql.EnableRetryOnFailure()));
+    var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+        ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is not configured.");
 
-    // ── Repositories ──────────────────────────────────────────────────────────
-    builder.Services.AddScoped<ITransactionRepository, TransactionRepository>();
-    builder.Services.AddScoped<IAccountRepository,    AccountRepository>();
+    builder.Services.AddDbContext<LedgerDbContext>(options =>
+        options.UseSqlServer(connectionString, sql => sql.EnableRetryOnFailure()));
 
-    // ── Services ──────────────────────────────────────────────────────────────
-    builder.Services.AddScoped<ILedgerService,  LedgerService>();
+    builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
+    builder.Services.AddScoped<IAuthService, AuthService>();
     builder.Services.AddScoped<IAccountService, AccountService>();
-    builder.Services.AddScoped<IJwtService,     JwtService>();
+    builder.Services.AddScoped<IJwtService, JwtService>();
+    builder.Services.AddScoped<ILedgerService, LedgerService>();
+    builder.Services.AddScoped<IPaymentService, PaymentService>();
+    builder.Services.AddScoped<IAnomalyDetectionService, AnomalyDetectionService>();
+    builder.Services.AddScoped<IReconciliationService, ReconciliationService>();
 
-    // ── JWT Authentication ─────────────────────────────────────────────────────
     var jwtKey = builder.Configuration["Jwt:Key"]
         ?? throw new InvalidOperationException("Jwt:Key is not configured.");
-    var key = Encoding.UTF8.GetBytes(jwtKey);
 
-    builder.Services.AddAuthentication(x =>
-    {
-        x.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-        x.DefaultChallengeScheme    = JwtBearerDefaults.AuthenticationScheme;
-    })
-    .AddJwtBearer(x =>
-    {
-        x.RequireHttpsMetadata     = false;   // set true in production
-        x.SaveToken                = true;
-        x.TokenValidationParameters = new TokenValidationParameters
+    if (Encoding.UTF8.GetByteCount(jwtKey) < 32)
+        throw new InvalidOperationException("Jwt:Key must be at least 32 bytes long.");
+
+    var jwtIssuer = builder.Configuration["Jwt:Issuer"]
+        ?? throw new InvalidOperationException("Jwt:Issuer is not configured.");
+    var jwtAudience = builder.Configuration["Jwt:Audience"]
+        ?? throw new InvalidOperationException("Jwt:Audience is not configured.");
+
+    builder.Services
+        .AddAuthentication(options =>
         {
-            ValidateIssuerSigningKey = true,
-            IssuerSigningKey         = new SymmetricSecurityKey(key),
-            ValidateIssuer           = true,
-            ValidIssuer              = builder.Configuration["Jwt:Issuer"],
-            ValidateAudience         = true,
-            ValidAudience            = builder.Configuration["Jwt:Audience"],
-            ValidateLifetime         = true,
-            ClockSkew                = TimeSpan.Zero
-        };
-    });
+            options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
+            options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+        })
+        .AddJwtBearer(options =>
+        {
+            options.RequireHttpsMetadata = !builder.Environment.IsDevelopment();
+            options.SaveToken = false;
+            options.TokenValidationParameters = new TokenValidationParameters
+            {
+                ValidateIssuerSigningKey = true,
+                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
+                ValidateIssuer = true,
+                ValidIssuer = jwtIssuer,
+                ValidateAudience = true,
+                ValidAudience = jwtAudience,
+                ValidateLifetime = true,
+                ClockSkew = TimeSpan.FromSeconds(30)
+            };
+        });
 
-    // ── RBAC Policies ─────────────────────────────────────────────────────────
     builder.Services.AddAuthorization(options =>
     {
-        options.AddPolicy("AdminOnly",           p => p.RequireRole("Admin"));
-        options.AddPolicy("AccountantOrHigher",  p => p.RequireRole("Admin", "Accountant"));
-        options.AddPolicy("ViewerOrHigher",      p => p.RequireRole("Admin", "Accountant", "Viewer"));
+        options.AddPolicy("AdminOnly", policy => policy.RequireRole("Admin"));
+        options.AddPolicy("UserOrAdmin", policy => policy.RequireRole("User", "Admin"));
+
+        options.AddPolicy("ViewerOrHigher", policy => policy.RequireRole("User", "Admin"));
+        options.AddPolicy("AccountantOrHigher", policy => policy.RequireRole("User", "Admin"));
     });
 
-    // ── CORS (dev) ─────────────────────────────────────────────────────────────
-    builder.Services.AddCors(options =>
-        options.AddDefaultPolicy(policy =>
-            policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
+    var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
+        ?? Array.Empty<string>();
 
-    // ─────────────────────────────────────────────────────────────────────────
+    builder.Services.AddCors(options =>
+    {
+        options.AddPolicy("Frontend", policy =>
+        {
+            if (allowedOrigins.Length == 0)
+                return;
+
+            policy.WithOrigins(allowedOrigins)
+                .AllowAnyHeader()
+                .AllowAnyMethod();
+        });
+    });
+
     var app = builder.Build();
 
-    // Auto-migrate on startup (dev only — use proper migrations in prod)
-    using (var scope = app.Services.CreateScope())
-    {
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        db.Database.Migrate();
-    }
+    app.UseMiddleware<ExceptionHandlingMiddleware>();
 
     if (app.Environment.IsDevelopment())
     {
         app.UseSwagger();
-        app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "Financial Ledger API v1"));
+        app.UseSwaggerUI(options =>
+            options.SwaggerEndpoint("/swagger/v1/swagger.json", "Automated Financial Ledger API v1"));
     }
 
     app.UseSerilogRequestLogging();
     app.UseHttpsRedirection();
-    app.UseCors();
+    app.UseCors("Frontend");
     app.UseAuthentication();
     app.UseAuthorization();
     app.UseMiddleware<AuditMiddleware>();
     app.MapControllers();
+    app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 
-    Log.Information("Automated Financial Ledger API starting on {Env}…",
+    using (var scope = app.Services.CreateScope())
+    {
+        await AdminBootstrapper.SeedAsync(scope.ServiceProvider, app.Configuration);
+    }
+
+    Log.Information("Automated Financial Ledger API starting in {Environment}",
         app.Environment.EnvironmentName);
 
     app.Run();
 }
-catch (Exception ex)
+catch (HostAbortedException)
 {
-    Log.Fatal(ex, "Application start-up failed.");
+    // EF Core design-time commands intentionally abort the host after resolving services.
+}
+catch (Exception exception)
+{
+    Log.Fatal(exception, "Application startup failed.");
 }
 finally
 {
     Log.CloseAndFlush();
-}using AutomatedFinancialLedgerAPI.Data;
-using AutomatedFinancialLedgerAPI.Middleware;
-using AutomatedFinancialLedgerAPI.Repositories;
-using AutomatedFinancialLedgerAPI.Services;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.IdentityModel.Tokens;
-using Microsoft.OpenApi.Models;
-using System.Text;
-
-var builder = WebApplication.CreateBuilder(args);
-
-// Add services to the container
-builder.Services.AddControllers();
-builder.Services.AddEndpointsApiExplorer();
-
-// Swagger with JWT support
-builder.Services.AddSwaggerGen(c =>
-{
-    c.SwaggerDoc("v1", new OpenApiInfo
-    {
-        Title = "Automated Financial Ledger API",
-        Version = "v1",
-        Description = "A production-grade RESTful API for processing double-entry financial transactions"
-    });
-    c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
-    {
-        Description = "JWT Authorization header using Bearer scheme. Example: \"Authorization: Bearer {token}\"",
-        Name = "Authorization",
-        In = ParameterLocation.Header,
-        Type = SecuritySchemeType.ApiKey,
-        Scheme = "Bearer"
-    });
-    c.AddSecurityRequirement(new OpenApiSecurityRequirement
-    {
-        {
-            new OpenApiSecurityScheme { Reference = new OpenApiReference { Type = ReferenceType.SecurityScheme, Id = "Bearer" } },
-            Array.Empty<string>()
-        }
-    });
-});
-
-// Database
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
-
-// Repositories & Services
-builder.Services.AddScoped<ITransactionRepository, TransactionRepository>();
-builder.Services.AddScoped<IAccountRepository, AccountRepository>();
-builder.Services.AddScoped<ILedgerService, LedgerService>();
-builder.Services.AddScoped<IAccountService, AccountService>();
-
-// JWT Authentication
-var jwtKey = builder.Configuration["Jwt:Key"] ?? throw new InvalidOperationException("JWT Key not configured");
-var key = Encoding.ASCII.GetBytes(jwtKey);
-
-builder.Services.AddAuthentication(x =>
-{
-    x.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-    x.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-})
-.AddJwtBearer(x =>
-{
-    x.RequireHttpsMetadata = false;
-    x.SaveToken = true;
-    x.TokenValidationParameters = new TokenValidationParameters
-    {
-        ValidateIssuerSigningKey = true,
-        IssuerSigningKey = new SymmetricSecurityKey(key),
-        ValidateIssuer = true,
-        ValidIssuer = builder.Configuration["Jwt:Issuer"],
-        ValidateAudience = true,
-        ValidAudience = builder.Configuration["Jwt:Audience"],
-        ValidateLifetime = true,
-        ClockSkew = TimeSpan.Zero
-    };
-});
-
-builder.Services.AddAuthorization(options =>
-{
-    options.AddPolicy("AdminOnly", policy => policy.RequireRole("Admin"));
-    options.AddPolicy("AccountantOrHigher", policy => policy.RequireRole("Admin", "Accountant"));
-    options.AddPolicy("ViewerOrHigher", policy => policy.RequireRole("Admin", "Accountant", "Viewer"));
-});
-
-var app = builder.Build();
-
-if (app.Environment.IsDevelopment())
-{
-    app.UseSwagger();
-    app.UseSwaggerUI();
 }
 
-app.UseHttpsRedirection();
-app.UseAuthentication();
-app.UseAuthorization();
-app.UseMiddleware<AuditMiddleware>();
-app.MapControllers();
-
-app.Run();
+public partial class Program;

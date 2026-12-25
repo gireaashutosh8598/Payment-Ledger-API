@@ -1,184 +1,126 @@
 using AutomatedFinancialLedgerAPI.Data;
+using AutomatedFinancialLedgerAPI.Domain.Enums;
 using AutomatedFinancialLedgerAPI.DTOs;
-using AutomatedFinancialLedgerAPI.Models;
-using AutomatedFinancialLedgerAPI.Repositories;
 using Microsoft.EntityFrameworkCore;
 
 namespace AutomatedFinancialLedgerAPI.Services;
 
 public interface ILedgerService
 {
-    Task<TransactionResponseDto> PostTransactionAsync(CreateTransactionDto dto, string userId);
-    Task<TransactionResponseDto> GetTransactionByIdAsync(int id);
-    Task<IEnumerable<TransactionResponseDto>> GetAllTransactionsAsync();
-    Task<IEnumerable<TransactionResponseDto>> GetTransactionsByAccountAsync(int accountId);
-    Task<TransactionResponseDto> ReverseTransactionAsync(int id, string userId);
+    Task<LedgerTransactionResponseDto?> GetTransactionAsync(
+        int id,
+        string userId,
+        bool isAdmin,
+        CancellationToken cancellationToken);
+    Task<IReadOnlyList<LedgerEntryResponseDto>> GetEntriesAsync(
+        IReadOnlyCollection<int>? accountIds,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken);
 }
 
-/// <summary>
-/// Core ledger service implementing double-entry bookkeeping business logic.
-/// Processes 1,000+ daily transactions with strict validation and 100% data accuracy.
-/// </summary>
-public class LedgerService : ILedgerService
+public sealed class LedgerService : ILedgerService
 {
-    private readonly ITransactionRepository _transactionRepo;
-    private readonly IAccountRepository _accountRepo;
-    private readonly AppDbContext _context;
+    private readonly LedgerDbContext _db;
 
-    public LedgerService(
-        ITransactionRepository transactionRepo,
-        IAccountRepository accountRepo,
-        AppDbContext context)
+    public LedgerService(LedgerDbContext db)
     {
-        _transactionRepo = transactionRepo;
-        _accountRepo = accountRepo;
-        _context = context;
+        _db = db;
     }
 
-    /// <summary>
-    /// Posts a double-entry transaction. Updates both debit and credit account balances atomically.
-    /// Uses database transactions to ensure ACID compliance.
-    /// </summary>
-    public async Task<TransactionResponseDto> PostTransactionAsync(CreateTransactionDto dto, string userId)
+    public async Task<LedgerTransactionResponseDto?> GetTransactionAsync(
+        int id,
+        string userId,
+        bool isAdmin,
+        CancellationToken cancellationToken)
     {
-        // Validate accounts exist
-        var debitAccount = await _accountRepo.GetByIdAsync(dto.DebitAccountId)
-            ?? throw new KeyNotFoundException($"Debit account {dto.DebitAccountId} not found");
+        var query = _db.LedgerTransactions
+            .Include(item => item.JournalEntry)
+            .ThenInclude(journal => journal!.Entries)
+            .ThenInclude(entry => entry.Account)
+            .AsNoTracking()
+            .Where(item => item.Id == id);
 
-        var creditAccount = await _accountRepo.GetByIdAsync(dto.CreditAccountId)
-            ?? throw new KeyNotFoundException($"Credit account {dto.CreditAccountId} not found");
-
-        if (!debitAccount.IsActive || !creditAccount.IsActive)
-            throw new InvalidOperationException("Cannot post to inactive accounts");
-
-        if (dto.DebitAccountId == dto.CreditAccountId)
-            throw new InvalidOperationException("Debit and credit accounts must be different");
-
-        if (dto.Amount <= 0)
-            throw new ArgumentException("Transaction amount must be positive");
-
-        // Generate unique reference number
-        var referenceNumber = dto.ReferenceNumber ?? GenerateReferenceNumber();
-
-        // Begin atomic transaction (ACID compliance)
-        using var dbTransaction = await _context.Database.BeginTransactionAsync();
-        try
+        if (!isAdmin)
         {
-            var transaction = new Transaction
-            {
-                ReferenceNumber = referenceNumber,
-                Description = dto.Description,
-                TransactionDate = dto.TransactionDate ?? DateTime.UtcNow,
-                Amount = dto.Amount,
-                Type = dto.Type,
-                Status = TransactionStatus.Posted,
-                DebitAccountId = dto.DebitAccountId,
-                CreditAccountId = dto.CreditAccountId,
-                CreatedBy = userId
-            };
-
-            // Validate double-entry rules
-            if (!transaction.IsValid())
-                throw new InvalidOperationException("Transaction failed double-entry validation");
-
-            // Update account balances based on normal balance rules
-            UpdateAccountBalance(debitAccount, dto.Amount, isDebit: true);
-            UpdateAccountBalance(creditAccount, dto.Amount, isDebit: false);
-
-            await _transactionRepo.CreateAsync(transaction);
-            await _accountRepo.UpdateAsync(debitAccount);
-            await _accountRepo.UpdateAsync(creditAccount);
-
-            await dbTransaction.CommitAsync();
-
-            return MapToDto(transaction, debitAccount, creditAccount);
+            query = query.Where(item => item.JournalEntry!.Entries.Any(entry =>
+                entry.Account.Members.Any(member => member.UserId == userId)));
         }
-        catch
+
+        var transaction = await query.SingleOrDefaultAsync(cancellationToken);
+
+        if (transaction is null)
+            return null;
+
+        var journal = transaction.JournalEntry;
+        return new LedgerTransactionResponseDto
         {
-            await dbTransaction.RollbackAsync();
-            throw;
-        }
-    }
-
-    public async Task<TransactionResponseDto> GetTransactionByIdAsync(int id)
-    {
-        var transaction = await _transactionRepo.GetByIdWithAccountsAsync(id)
-            ?? throw new KeyNotFoundException($"Transaction {id} not found");
-        return MapToDto(transaction, transaction.DebitAccount!, transaction.CreditAccount!);
-    }
-
-    public async Task<IEnumerable<TransactionResponseDto>> GetAllTransactionsAsync()
-    {
-        var transactions = await _transactionRepo.GetAllWithAccountsAsync();
-        return transactions.Select(t => MapToDto(t, t.DebitAccount!, t.CreditAccount!));
-    }
-
-    public async Task<IEnumerable<TransactionResponseDto>> GetTransactionsByAccountAsync(int accountId)
-    {
-        var transactions = await _transactionRepo.GetByAccountIdAsync(accountId);
-        return transactions.Select(t => MapToDto(t, t.DebitAccount!, t.CreditAccount!));
-    }
-
-    /// <summary>
-    /// Reverses a posted transaction by creating an equal and opposite entry.
-    /// </summary>
-    public async Task<TransactionResponseDto> ReverseTransactionAsync(int id, string userId)
-    {
-        var original = await _transactionRepo.GetByIdWithAccountsAsync(id)
-            ?? throw new KeyNotFoundException($"Transaction {id} not found");
-
-        if (original.Status != TransactionStatus.Posted)
-            throw new InvalidOperationException("Only posted transactions can be reversed");
-
-        var reversal = new CreateTransactionDto
-        {
-            Description = $"REVERSAL of {original.ReferenceNumber}: {original.Description}",
-            Amount = original.Amount,
-            Type = original.Type,
-            DebitAccountId = original.CreditAccountId,   // Swap debit/credit
-            CreditAccountId = original.DebitAccountId,
-            TransactionDate = DateTime.UtcNow
+            Id = transaction.Id,
+            Reference = transaction.Reference,
+            Type = transaction.Type.ToString(),
+            Status = transaction.Status.ToString(),
+            Description = transaction.Description,
+            TransactionDate = transaction.TransactionDate,
+            PostedAt = transaction.PostedAt,
+            TotalDebits = journal?.TotalDebits ?? 0,
+            TotalCredits = journal?.TotalCredits ?? 0,
+            Entries = journal?.Entries
+                .OrderBy(entry => entry.LineNumber)
+                .Select(entry => MapEntry(entry, transaction))
+                .ToArray() ?? Array.Empty<LedgerEntryResponseDto>()
         };
-
-        // Mark original as reversed
-        original.Status = TransactionStatus.Reversed;
-        original.UpdatedAt = DateTime.UtcNow;
-        await _transactionRepo.UpdateAsync(original);
-
-        return await PostTransactionAsync(reversal, userId);
     }
 
-    private static void UpdateAccountBalance(Account account, decimal amount, bool isDebit)
+    public async Task<IReadOnlyList<LedgerEntryResponseDto>> GetEntriesAsync(
+        IReadOnlyCollection<int>? accountIds,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken)
     {
-        var normalBalance = account.GetNormalBalance();
+        page = Math.Max(page, 1);
+        pageSize = Math.Clamp(pageSize, 1, 100);
 
-        // Normal balance accounts: debit increases, credit decreases
-        // Contra balance accounts: credit increases, debit decreases
-        if (normalBalance == NormalBalance.Debit)
-            account.Balance += isDebit ? amount : -amount;
-        else
-            account.Balance += isDebit ? -amount : amount;
+        var query = _db.LedgerEntries
+            .Where(entry => entry.JournalEntry.Status == JournalStatus.Posted);
 
-        account.UpdatedAt = DateTime.UtcNow;
+        if (accountIds is not null)
+            query = query.Where(entry => accountIds.Contains(entry.AccountId));
+
+        return await query
+            .OrderByDescending(entry => entry.JournalEntry.PostedAt)
+            .ThenByDescending(entry => entry.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(entry => new LedgerEntryResponseDto
+            {
+                Id = entry.Id,
+                JournalEntryId = entry.JournalEntryId,
+                LedgerTransactionId = entry.JournalEntry.LedgerTransactionId,
+                TransactionReference = entry.JournalEntry.LedgerTransaction.Reference,
+                AccountId = entry.AccountId,
+                AccountNumber = entry.Account.AccountNumber,
+                EntryType = entry.EntryType.ToString(),
+                Amount = entry.Amount,
+                Currency = entry.Currency,
+                PostedAt = entry.JournalEntry.PostedAt!.Value
+            })
+            .ToListAsync(cancellationToken);
     }
 
-    private static string GenerateReferenceNumber()
-        => $"TXN-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpper()}";
-
-    private static TransactionResponseDto MapToDto(Transaction t, Account debit, Account credit) => new()
-    {
-        Id = t.Id,
-        ReferenceNumber = t.ReferenceNumber,
-        Description = t.Description,
-        TransactionDate = t.TransactionDate,
-        Amount = t.Amount,
-        Type = t.Type.ToString(),
-        Status = t.Status.ToString(),
-        DebitAccountId = t.DebitAccountId,
-        DebitAccountName = debit.Name,
-        CreditAccountId = t.CreditAccountId,
-        CreditAccountName = credit.Name,
-        CreatedAt = t.CreatedAt,
-        CreatedBy = t.CreatedBy
-    };
+    private static LedgerEntryResponseDto MapEntry(
+        Domain.Entities.LedgerEntry entry,
+        Domain.Entities.LedgerTransaction transaction)
+        => new()
+        {
+            Id = entry.Id,
+            JournalEntryId = entry.JournalEntryId,
+            LedgerTransactionId = transaction.Id,
+            TransactionReference = transaction.Reference,
+            AccountId = entry.AccountId,
+            AccountNumber = entry.Account.AccountNumber,
+            EntryType = entry.EntryType.ToString(),
+            Amount = entry.Amount,
+            Currency = entry.Currency,
+            PostedAt = transaction.PostedAt ?? entry.CreatedAt
+        };
 }

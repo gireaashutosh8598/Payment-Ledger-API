@@ -1,122 +1,82 @@
 using AutomatedFinancialLedgerAPI.DTOs;
-using AutomatedFinancialLedgerAPI.Models;
-using AutomatedFinancialLedgerAPI.Repositories;
+using AutomatedFinancialLedgerAPI.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using System.Security.Claims;
 
 namespace AutomatedFinancialLedgerAPI.Controllers;
 
-/// <summary>
-/// API controller for chart of accounts management.
-/// </summary>
 [ApiController]
-[Route("api/[controller]")]
-[Authorize]
+[Route("api/accounts")]
+[Authorize(Policy = "UserOrAdmin")]
 [Produces("application/json")]
-public class AccountsController : ControllerBase
+public sealed class AccountsController : ControllerBase
 {
-    private readonly IAccountRepository _accountRepo;
-    private readonly ILogger<AccountsController> _logger;
+    private readonly IAccountService _accountService;
+    private readonly ICurrentUserService _currentUser;
 
-    public AccountsController(IAccountRepository accountRepo, ILogger<AccountsController> logger)
+    public AccountsController(IAccountService accountService, ICurrentUserService currentUser)
     {
-        _accountRepo = accountRepo;
-        _logger = logger;
+        _accountService = accountService;
+        _currentUser = currentUser;
     }
 
-    /// <summary>
-    /// Get all accounts in the chart of accounts.
-    /// </summary>
-    [HttpGet]
-    [Authorize(Policy = "ViewerOrHigher")]
-    [ProducesResponseType(typeof(IEnumerable<AccountDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<IEnumerable<AccountDto>>> GetAll()
-    {
-        var accounts = await _accountRepo.GetAllAsync();
-        return Ok(accounts.Select(MapToDto));
-    }
-
-    /// <summary>
-    /// Get a specific account by ID.
-    /// </summary>
-    [HttpGet("{id:int}")]
-    [Authorize(Policy = "ViewerOrHigher")]
-    [ProducesResponseType(typeof(AccountDto), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<ActionResult<AccountDto>> GetById(int id)
-    {
-        var account = await _accountRepo.GetByIdAsync(id);
-        if (account == null)
-            return NotFound(new { message = $"Account {id} not found" });
-
-        return Ok(MapToDto(account));
-    }
-
-    /// <summary>
-    /// Create a new account in the chart of accounts.
-    /// </summary>
     [HttpPost]
     [Authorize(Policy = "AdminOnly")]
-    [ProducesResponseType(typeof(AccountDto), StatusCodes.Status201Created)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<ActionResult<AccountDto>> Create([FromBody] CreateAccountDto dto)
+    [ProducesResponseType(typeof(AccountResponseDto), StatusCodes.Status201Created)]
+    public async Task<ActionResult<AccountResponseDto>> Create(
+        CreateAccountDto request,
+        CancellationToken cancellationToken)
     {
-        if (!ModelState.IsValid)
-            return BadRequest(ModelState);
-
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "Unknown";
-
-        var account = new Account
-        {
-            AccountNumber = dto.AccountNumber,
-            Name = dto.Name,
-            Description = dto.Description,
-            Type = dto.Type,
-            Category = dto.Category,
-            OpeningBalance = dto.OpeningBalance,
-            Balance = dto.OpeningBalance,
-            CreatedBy = userId
-        };
-
-        var created = await _accountRepo.CreateAsync(account);
-        _logger.LogInformation("Account {AccountNumber} created by {UserId}", dto.AccountNumber, userId);
-
-        return CreatedAtAction(nameof(GetById), new { id = created.Id }, MapToDto(created));
+        var userId = _currentUser.GetRequiredUserId(User);
+        var response = await _accountService.CreateAsync(request, userId, cancellationToken);
+        return CreatedAtAction(nameof(GetById), new { id = response.Id }, response);
     }
 
-    /// <summary>
-    /// Deactivate an account (soft delete - preserves audit trail).
-    /// </summary>
-    [HttpDelete("{id:int}")]
+    [HttpGet]
+    [ProducesResponseType(typeof(IReadOnlyList<AccountResponseDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<AccountResponseDto>>> GetAll(CancellationToken cancellationToken)
+    {
+        var userId = _currentUser.GetRequiredUserId(User);
+        var response = await _accountService.GetVisibleAccountsAsync(
+            userId, _currentUser.IsAdmin(User), cancellationToken);
+        return Ok(response);
+    }
+
+    [HttpGet("{id:int}")]
+    public async Task<ActionResult<AccountResponseDto>> GetById(int id, CancellationToken cancellationToken)
+    {
+        var userId = _currentUser.GetRequiredUserId(User);
+        var response = await _accountService.GetAsync(
+            id, userId, _currentUser.IsAdmin(User), cancellationToken);
+        return response is null ? NotFound() : Ok(response);
+    }
+
+    [HttpGet("{id:int}/balance")]
+    public async Task<ActionResult<AccountBalanceResponseDto>> GetBalance(int id, CancellationToken cancellationToken)
+    {
+        var userId = _currentUser.GetRequiredUserId(User);
+        var response = await _accountService.GetBalanceAsync(
+            id, userId, _currentUser.IsAdmin(User), cancellationToken);
+        return response is null ? NotFound() : Ok(response);
+    }
+
+    [HttpGet("{id:int}/transactions")]
+    public async Task<ActionResult<IReadOnlyList<AccountTransactionDto>>> GetTransactions(
+        int id,
+        CancellationToken cancellationToken)
+    {
+        var userId = _currentUser.GetRequiredUserId(User);
+        var response = await _accountService.GetTransactionsAsync(
+            id, userId, _currentUser.IsAdmin(User), cancellationToken);
+        return response is null ? NotFound() : Ok(response);
+    }
+
+    [HttpPost("{id:int}/deactivate")]
     [Authorize(Policy = "AdminOnly")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> Deactivate(int id)
+    public async Task<IActionResult> Deactivate(int id, CancellationToken cancellationToken)
     {
-        var account = await _accountRepo.GetByIdAsync(id);
-        if (account == null)
-            return NotFound(new { message = $"Account {id} not found" });
-
-        account.IsActive = false;
-        account.UpdatedAt = DateTime.UtcNow;
-        await _accountRepo.UpdateAsync(account);
-
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "Unknown";
-        _logger.LogWarning("Account {AccountNumber} deactivated by {UserId}", account.AccountNumber, userId);
-
+        await _accountService.DeactivateAsync(id, cancellationToken);
         return NoContent();
     }
-
-    private static AccountDto MapToDto(Account a) => new()
-    {
-        Id = a.Id,
-        AccountNumber = a.AccountNumber,
-        Name = a.Name,
-        Description = a.Description,
-        Type = a.Type.ToString(),
-        Category = a.Category.ToString(),
-        Balance = a.Balance,
-        IsActive = a.IsActive
-    };
 }

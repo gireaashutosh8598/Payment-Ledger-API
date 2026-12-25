@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, CheckCircle, Loader2, ArrowLeftRight } from 'lucide-react';
-import { accountsApi, transactionsApi, Account } from '../api/ledgerApi';
+import { accountsApi, paymentsApi, Account } from '../api/ledgerApi';
 
 const NewTransactionPage: React.FC = () => {
   const navigate = useNavigate();
@@ -32,14 +32,14 @@ const NewTransactionPage: React.FC = () => {
     if (parseFloat(form.amount) <= 0) { setError('Amount must be greater than zero.'); return; }
     setLoading(true);
     try {
-      const txn = await transactionsApi.create({
-        debitAccountId: parseInt(form.debitAccountId),
-        creditAccountId: parseInt(form.creditAccountId),
+      const txn = await paymentsApi.transfer({
+        sourceAccountId: parseInt(form.debitAccountId),
+        destinationAccountId: parseInt(form.creditAccountId),
         amount: parseFloat(form.amount),
         description: form.description,
         currency: form.currency,
       });
-      setRefNum(txn.referenceNumber);
+      setRefNum(txn.reference);
       setSuccess(true);
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
@@ -62,7 +62,7 @@ const NewTransactionPage: React.FC = () => {
             Reference: <span className="font-mono font-semibold text-[#c8f135]">{refNum}</span>
           </p>
           <p className="text-[#555] text-sm">
-            The double-entry transaction has been recorded with 100% data accuracy.
+            The double-entry transaction has been committed atomically with balanced journal entries.
           </p>
           <div className="flex gap-3 justify-center pt-2">
             <button
@@ -103,7 +103,7 @@ const NewTransactionPage: React.FC = () => {
               <option value="">Select account...</option>
               {accounts.map(a => (
                 <option key={a.id} value={a.id} disabled={a.id === parseInt(form.creditAccountId)}>
-                  {a.accountNumber} — {a.accountName} ({a.accountType})
+                  {a.accountNumber} — {a.name} ({a.type})
                 </option>
               ))}
             </select>
@@ -121,7 +121,7 @@ const NewTransactionPage: React.FC = () => {
               <option value="">Select account...</option>
               {accounts.map(a => (
                 <option key={a.id} value={a.id} disabled={a.id === parseInt(form.debitAccountId)}>
-                  {a.accountNumber} — {a.accountName} ({a.accountType})
+                  {a.accountNumber} — {a.name} ({a.type})
                 </option>
               ))}
             </select>

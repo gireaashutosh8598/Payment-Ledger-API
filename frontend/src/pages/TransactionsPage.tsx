@@ -43,10 +43,9 @@ const TransactionsPage: React.FC = () => {
     const q = search.toLowerCase();
     setFiltered(
       txns.filter(t =>
-        t.referenceNumber?.toLowerCase().includes(q) ||
+        t.reference?.toLowerCase().includes(q) ||
         t.description?.toLowerCase().includes(q) ||
-        t.debitAccountName?.toLowerCase().includes(q) ||
-        t.creditAccountName?.toLowerCase().includes(q)
+        t.reference?.toLowerCase().includes(q)
       )
     );
     setPage(1);
@@ -114,14 +113,14 @@ const TransactionsPage: React.FC = () => {
                 </td></tr>
               ) : paginated.map(t => (
                 <tr key={t.id} className="border-b border-[#1e1e1e] hover:bg-[#1a1a1a] transition-colors">
-                  <td className="px-4 py-3 font-mono text-xs text-[#888] whitespace-nowrap">{t.referenceNumber}</td>
+                  <td className="px-4 py-3 font-mono text-xs text-[#888] whitespace-nowrap">{t.reference}</td>
                   <td className="px-4 py-3 text-[#ccc] hidden sm:table-cell max-w-xs truncate">{t.description}</td>
-                  <td className="px-4 py-3 hidden lg:table-cell"><span className="badge-debit">{t.debitAccountName}</span></td>
-                  <td className="px-4 py-3 hidden lg:table-cell"><span className="badge-credit">{t.creditAccountName}</span></td>
+                  <td className="px-4 py-3 hidden lg:table-cell"><span className="badge-debit">Account {t.sourceAccountId}</span></td>
+                  <td className="px-4 py-3 hidden lg:table-cell"><span className="badge-credit">Account {t.destinationAccountId}</span></td>
                   <td className="px-4 py-3 text-right font-semibold text-[#c8f135] whitespace-nowrap">{fmt(t.amount)}</td>
                   <td className="px-4 py-3 text-center hidden md:table-cell"><StatusBadge status={t.status} /></td>
                   <td className="px-4 py-3 text-right text-[#555] text-xs whitespace-nowrap">
-                    {format(new Date(t.transactionDate || t.createdAt), 'MMM d, yyyy')}
+                    {format(new Date(t.createdAt), 'MMM d, yyyy')}
                   </td>
                 </tr>
               ))}

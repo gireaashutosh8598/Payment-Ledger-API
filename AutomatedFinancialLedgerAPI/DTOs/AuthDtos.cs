@@ -2,29 +2,7 @@ using System.ComponentModel.DataAnnotations;
 
 namespace AutomatedFinancialLedgerAPI.DTOs;
 
-// ─── Login ────────────────────────────────────────────────────────────────────
-
-public class LoginRequestDto
-{
-    [Required, EmailAddress]
-    public string Email { get; set; } = string.Empty;
-
-    [Required, MinLength(8)]
-    public string Password { get; set; } = string.Empty;
-}
-
-public class LoginResponseDto
-{
-    public string Token    { get; set; } = string.Empty;
-    public string Email    { get; set; } = string.Empty;
-    public string FullName { get; set; } = string.Empty;
-    public string Role     { get; set; } = string.Empty;
-    public DateTime ExpiresAt { get; set; }
-}
-
-// ─── Register ─────────────────────────────────────────────────────────────────
-
-public class RegisterRequestDto
+public sealed class RegisterRequestDto
 {
     [Required, MaxLength(100)]
     public string FullName { get; set; } = string.Empty;
@@ -32,18 +10,33 @@ public class RegisterRequestDto
     [Required, EmailAddress, MaxLength(200)]
     public string Email { get; set; } = string.Empty;
 
-    [Required, MinLength(8), MaxLength(100)]
+    [Required, MinLength(12), MaxLength(100)]
     public string Password { get; set; } = string.Empty;
-
-    /// <summary>Admin | Accountant | Viewer</summary>
-    [Required]
-    public string Role { get; set; } = "Viewer";
 }
 
-public class RegisterResponseDto
+public sealed class LoginRequestDto
 {
-    public string Id       { get; set; } = string.Empty;
+    [Required, EmailAddress, MaxLength(200)]
+    public string Email { get; set; } = string.Empty;
+
+    [Required, MinLength(12), MaxLength(100)]
+    public string Password { get; set; } = string.Empty;
+}
+
+public sealed class LoginResponseDto
+{
+    public string AccessToken { get; set; } = string.Empty;
+    public string UserId { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
-    public string Email    { get; set; } = string.Empty;
-    public string Role     { get; set; } = string.Empty;
+    public IReadOnlyList<string> Roles { get; set; } = Array.Empty<string>();
+    public DateTime ExpiresAt { get; set; }
+}
+
+public sealed class RegisterResponseDto
+{
+    public string UserId { get; set; } = string.Empty;
+    public string FullName { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
+    public IReadOnlyList<string> Roles { get; set; } = Array.Empty<string>();
 }

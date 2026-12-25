@@ -1,116 +1,56 @@
-using AutomatedFinancialLedgerAPI.Data;
 using AutomatedFinancialLedgerAPI.DTOs;
 using AutomatedFinancialLedgerAPI.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 
 namespace AutomatedFinancialLedgerAPI.Controllers;
 
-/// <summary>
-/// Handles user registration and JWT login.
-/// </summary>
 [ApiController]
-[Route("api/[controller]")]
+[Route("api/auth")]
 [Produces("application/json")]
-public class AuthController : ControllerBase
+public sealed class AuthController : ControllerBase
 {
-    private readonly AppDbContext _db;
-    private readonly IJwtService  _jwt;
-    private readonly ILogger<AuthController> _logger;
+    private readonly IAuthService _authService;
+    private readonly ICurrentUserService _currentUser;
 
-    public AuthController(AppDbContext db, IJwtService jwt, ILogger<AuthController> logger)
+    public AuthController(IAuthService authService, ICurrentUserService currentUser)
     {
-        _db     = db;
-        _jwt    = jwt;
-        _logger = logger;
+        _authService = authService;
+        _currentUser = currentUser;
     }
 
-    /// <summary>Login and receive a JWT token.</summary>
+    [HttpPost("register")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(RegisterResponseDto), StatusCodes.Status201Created)]
+    public async Task<ActionResult<RegisterResponseDto>> Register(
+        RegisterRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        var response = await _authService.RegisterAsync(request, cancellationToken);
+        return CreatedAtAction(nameof(Me), response);
+    }
+
     [HttpPost("login")]
     [AllowAnonymous]
     [ProducesResponseType(typeof(LoginResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    public async Task<ActionResult<LoginResponseDto>> Login([FromBody] LoginRequestDto dto)
+    public async Task<ActionResult<LoginResponseDto>> Login(
+        LoginRequestDto request,
+        CancellationToken cancellationToken)
     {
-        if (!ModelState.IsValid) return BadRequest(ModelState);
-
-        var user = await _db.Users
-            .FirstOrDefaultAsync(u => u.Email == dto.Email && u.IsActive);
-
-        if (user == null || !BCrypt.Net.BCrypt.Verify(dto.Password, user.PasswordHash))
-            return Unauthorized(new { message = "Invalid email or password." });
-
-        user.LastLoginAt = DateTime.UtcNow;
-        await _db.SaveChangesAsync();
-
-        _logger.LogInformation("User {Email} logged in at {Time}", user.Email, DateTime.UtcNow);
-
-        return Ok(new LoginResponseDto
-        {
-            Token    = _jwt.GenerateToken(user),
-            Email    = user.Email,
-            FullName = user.FullName,
-            Role     = user.Role,
-            ExpiresAt = DateTime.UtcNow.AddHours(1)
-        });
+        var response = await _authService.LoginAsync(request, cancellationToken);
+        return response is null
+            ? Unauthorized(new { message = "Invalid email or password." })
+            : Ok(response);
     }
 
-    /// <summary>Register a new user. Admin only (except when no users exist).</summary>
-    [HttpPost("register")]
-    [AllowAnonymous]                // bootstrap first admin; lock down via seeding in production
-    [ProducesResponseType(typeof(RegisterResponseDto), StatusCodes.Status201Created)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<ActionResult<RegisterResponseDto>> Register([FromBody] RegisterRequestDto dto)
-    {
-        if (!ModelState.IsValid) return BadRequest(ModelState);
-
-        var exists = await _db.Users.AnyAsync(u => u.Email == dto.Email);
-        if (exists)
-            return BadRequest(new { message = "Email already registered." });
-
-        var allowedRoles = new[] { "Admin", "Accountant", "Viewer" };
-        if (!allowedRoles.Contains(dto.Role))
-            return BadRequest(new { message = $"Role must be one of: {string.Join(", ", allowedRoles)}." });
-
-        var user = new Models.AppUser
-        {
-            FullName     = dto.FullName,
-            Email        = dto.Email,
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password),
-            Role         = dto.Role
-        };
-
-        _db.Users.Add(user);
-        await _db.SaveChangesAsync();
-
-        _logger.LogInformation("New user registered: {Email} ({Role})", user.Email, user.Role);
-
-        return CreatedAtAction(nameof(Login), new RegisterResponseDto
-        {
-            Id       = user.Id,
-            FullName = user.FullName,
-            Email    = user.Email,
-            Role     = user.Role
-        });
-    }
-
-    /// <summary>Returns the current user's profile.</summary>
     [HttpGet("me")]
-    [Authorize]
+    [Authorize(Policy = "UserOrAdmin")]
     [ProducesResponseType(typeof(RegisterResponseDto), StatusCodes.Status200OK)]
-    public async Task<ActionResult<RegisterResponseDto>> Me()
+    public async Task<ActionResult<RegisterResponseDto>> Me(CancellationToken cancellationToken)
     {
-        var userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        var user   = await _db.Users.FindAsync(userId);
-        if (user == null) return Unauthorized();
-
-        return Ok(new RegisterResponseDto
-        {
-            Id       = user.Id,
-            FullName = user.FullName,
-            Email    = user.Email,
-            Role     = user.Role
-        });
+        var userId = _currentUser.GetRequiredUserId(User);
+        var response = await _authService.GetProfileAsync(userId, cancellationToken);
+        return response is null ? Unauthorized() : Ok(response);
     }
 }

@@ -1,93 +1,82 @@
-using AutomatedFinancialLedgerAPI.Data;
-using AutomatedFinancialLedgerAPI.Models;
 using System.Security.Claims;
+using AutomatedFinancialLedgerAPI.Data;
+using AutomatedFinancialLedgerAPI.Domain.Entities;
 
 namespace AutomatedFinancialLedgerAPI.Middleware;
 
 /// <summary>
-/// Middleware that writes an AuditLog entry for every mutating HTTP request
-/// (POST, PUT, PATCH, DELETE) that returns a success status code.
-/// Provides an immutable audit trail for compliance and security.
+/// Records successful mutating requests without capturing request bodies,
+/// credentials, tokens, or other sensitive values.
 /// </summary>
-public class AuditMiddleware
+public sealed class AuditMiddleware
 {
     private readonly RequestDelegate _next;
     private readonly ILogger<AuditMiddleware> _logger;
 
     public AuditMiddleware(RequestDelegate next, ILogger<AuditMiddleware> logger)
     {
-        _next   = next;
+        _next = next;
         _logger = logger;
     }
 
-    public async Task InvokeAsync(HttpContext context, AppDbContext db)
+    public async Task InvokeAsync(HttpContext context, LedgerDbContext db)
     {
         await _next(context);
 
-        // Only audit mutating, successful requests
-        var method = context.Request.Method;
-        var status = context.Response.StatusCode;
+        var isMutating = HttpMethods.IsPost(context.Request.Method) ||
+                         HttpMethods.IsPut(context.Request.Method) ||
+                         HttpMethods.IsPatch(context.Request.Method) ||
+                         HttpMethods.IsDelete(context.Request.Method);
+        var isSuccessful = context.Response.StatusCode is >= 200 and < 300;
 
-        bool isMutating = method is "POST" or "PUT" or "PATCH" or "DELETE";
-        bool isSuccess   = status is >= 200 and < 300;
-
-        if (!isMutating || !isSuccess)
+        if (!isMutating || !isSuccessful)
             return;
 
         try
         {
-            var userId    = context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "Anonymous";
-            var ipAddress = context.Connection.RemoteIpAddress?.ToString();
+            var actorId = context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "Anonymous";
             var userAgent = context.Request.Headers.UserAgent.ToString();
-            var path      = context.Request.Path.Value ?? string.Empty;
-
-            var log = new AuditLog
+            db.AuditLogs.Add(new AuditLog
             {
-                EntityType  = DeriveEntityType(path),
-                EntityId    = DeriveEntityId(path),
-                Action      = DeriveAction(method, status),
-                PerformedBy = userId,
-                IpAddress   = ipAddress,
-                UserAgent   = userAgent?[..Math.Min(userAgent.Length, 200)],
-                PerformedAt = DateTime.UtcNow
-            };
-
-            db.AuditLogs.Add(log);
-            await db.SaveChangesAsync();
+                ActorId = actorId,
+                Action = context.Request.Method,
+                EntityType = DeriveEntityType(context.Request.Path),
+                EntityId = DeriveEntityId(context.Request.Path),
+                CorrelationId = context.TraceIdentifier,
+                IpAddress = context.Connection.RemoteIpAddress?.ToString(),
+                UserAgent = userAgent.Length > 500 ? userAgent[..500] : userAgent,
+                CreatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync(context.RequestAborted);
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
-            // Audit failure must never break the response
-            _logger.LogWarning(ex, "Failed to write audit log for {Method} {Path}",
+            _logger.LogWarning(exception, "Could not write audit log for {Method} {Path}",
                 context.Request.Method, context.Request.Path);
         }
     }
 
-    private static string DeriveEntityType(string path)
+    private static string DeriveEntityType(PathString path)
     {
-        if (path.Contains("/transactions", StringComparison.OrdinalIgnoreCase)) return "Transaction";
-        if (path.Contains("/accounts",     StringComparison.OrdinalIgnoreCase)) return "Account";
+        var value = path.Value ?? string.Empty;
+        if (value.Contains("/payments", StringComparison.OrdinalIgnoreCase)) return "Payment";
+        if (value.Contains("/accounts", StringComparison.OrdinalIgnoreCase)) return "Account";
+        if (value.Contains("/ledger", StringComparison.OrdinalIgnoreCase)) return "Ledger";
+        if (value.Contains("/auth", StringComparison.OrdinalIgnoreCase)) return "Authentication";
         return "Unknown";
     }
 
-    private static int DeriveEntityId(string path)
+    private static int? DeriveEntityId(PathString path)
     {
-        // e.g. /api/transactions/42  →  42
-        var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        foreach (var seg in segments.Reverse())
-        {
-            if (int.TryParse(seg, out var id)) return id;
-        }
-        return 0;
-    }
+        var segments = (path.Value ?? string.Empty)
+            .Split('/', StringSplitOptions.RemoveEmptyEntries);
 
-    private static string DeriveAction(string method, int status) =>
-        method switch
+        foreach (var segment in segments.Reverse())
         {
-            "POST"   => status == 201 ? "Created" : "Action",
-            "PUT"    => "Updated",
-            "PATCH"  => "Patched",
-            "DELETE" => "Deleted",
-            _        => method
-        };
+            if (int.TryParse(segment, out var id))
+                return id;
+        }
+
+        return null;
+    }
 }

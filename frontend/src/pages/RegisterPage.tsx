@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext';
 const RegisterPage: React.FC = () => {
   const { register } = useAuth();
   const navigate = useNavigate();
-  const [form, setForm] = useState({ email: '', password: '', username: '' });
+  const [form, setForm] = useState({ fullName: '', email: '', password: '' });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -14,7 +14,7 @@ const RegisterPage: React.FC = () => {
     e.preventDefault();
     setLoading(true); setError('');
     try {
-      await register(form.email, form.password, form.username);
+      await register(form.fullName, form.email, form.password);
       navigate('/dashboard');
     } catch {
       setError('Registration failed. Email may already be in use.');
@@ -46,8 +46,8 @@ const RegisterPage: React.FC = () => {
           )}
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="label">Username</label>
-              <input className="input" placeholder="johndoe" value={form.username} onChange={set('username')} required />
+              <label className="label">Full name</label>
+              <input className="input" placeholder="John Doe" value={form.fullName} onChange={set('fullName')} required />
             </div>
             <div>
               <label className="label">Email</label>
@@ -55,7 +55,7 @@ const RegisterPage: React.FC = () => {
             </div>
             <div>
               <label className="label">Password</label>
-              <input className="input" type="password" placeholder="••••••••" value={form.password} onChange={set('password')} required />
+              <input className="input" type="password" minLength={12} placeholder="At least 12 characters" value={form.password} onChange={set('password')} required />
             </div>
             <button type="submit" disabled={loading} className="btn-primary w-full flex items-center justify-center gap-2">
               {loading ? <><Loader2 size={16} className="animate-spin" /> Creating account...</> : 'Create Account'}

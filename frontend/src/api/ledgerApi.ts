@@ -1,80 +1,67 @@
-/**
- * Ledger API client — communicates with the .NET 8 Financial Ledger backend.
- * Base URL: https://localhost:5001/api (proxied via Vite in dev)
- */
-
 import axios, { AxiosInstance } from 'axios';
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-
 export type AccountType = 'Asset' | 'Liability' | 'Equity' | 'Revenue' | 'Expense';
+export type AccountStatus = 'Active' | 'Suspended' | 'Closed';
 
 export interface Account {
   id: number;
   accountNumber: string;
-  accountName: string;
-  accountType: AccountType;
+  name: string;
+  description?: string;
+  type: AccountType;
+  category: string;
+  normalBalance: 'Debit' | 'Credit';
+  currency: string;
+  status: AccountStatus;
   balance: number;
-  currency: string;
-  isActive: boolean;
   createdAt: string;
-}
-
-export interface TransactionLine {
-  accountId: number;
-  accountName: string;
-  amount: number;
-  type: 'Debit' | 'Credit';
-}
-
-export interface Transaction {
-  id: number;
-  referenceNumber: string;
-  description: string;
-  amount: number;
-  currency: string;
-  debitAccountId: number;
-  creditAccountId: number;
-  debitAccountName: string;
-  creditAccountName: string;
-  status: 'Pending' | 'Posted' | 'Voided';
-  transactionDate: string;
-  createdAt: string;
-  createdBy: string;
-}
-
-export interface CreateTransactionDto {
-  debitAccountId: number;
-  creditAccountId: number;
-  amount: number;
-  description: string;
-  currency?: string;
 }
 
 export interface CreateAccountDto {
   accountNumber: string;
-  accountName: string;
-  accountType: AccountType;
-  currency?: string;
+  name: string;
+  description?: string;
+  type: AccountType;
+  category: string;
+  currency: string;
+  openingBalance: number;
 }
 
-export interface LoginDto {
-  email: string;
-  password: string;
+export interface Payment {
+  id: number;
+  reference: string;
+  sourceAccountId: number;
+  destinationAccountId: number;
+  amount: number;
+  currency: string;
+  description: string;
+  status: 'Initiated' | 'Validated' | 'Posted' | 'Failed' | 'Reversed';
+  ledgerTransactionId?: number;
+  journalEntryId?: number;
+  createdAt: string;
+  postedAt?: string;
+  idempotentReplay?: boolean;
 }
 
-export interface RegisterDto {
-  email: string;
-  password: string;
-  username: string;
-  role?: string;
+export type Transaction = Payment;
+
+export interface TransferRequestDto {
+  sourceAccountId: number;
+  destinationAccountId: number;
+  amount: number;
+  currency: string;
+  description: string;
 }
 
+export interface LoginDto { email: string; password: string; }
+export interface RegisterDto { fullName: string; email: string; password: string; }
 export interface AuthResponse {
-  token: string;
+  accessToken: string;
+  userId: string;
   email: string;
-  username: string;
-  role: string;
+  fullName: string;
+  roles: string[];
+  expiresAt: string;
 }
 
 export interface DashboardSummary {
@@ -84,10 +71,8 @@ export interface DashboardSummary {
   totalRevenue: number;
   totalExpenses: number;
   transactionCount: number;
-  recentTransactions: Transaction[];
+  recentTransactions: Payment[];
 }
-
-// ─── API Client ───────────────────────────────────────────────────────────────
 
 const TOKEN_KEY = 'ledger_token';
 
@@ -97,77 +82,80 @@ function createClient(): AxiosInstance {
     timeout: 15_000,
     headers: { 'Content-Type': 'application/json' },
   });
-
-  // Attach JWT on every request
   client.interceptors.request.use((config) => {
     const token = localStorage.getItem(TOKEN_KEY);
     if (token) config.headers.Authorization = `Bearer ${token}`;
     return config;
   });
-
-  // Auto-logout on 401
   client.interceptors.response.use(
-    (res) => res,
-    (err) => {
-      if (err.response?.status === 401) {
+    response => response,
+    error => {
+      if (error.response?.status === 401) {
         localStorage.removeItem(TOKEN_KEY);
         window.location.href = '/login';
       }
-      return Promise.reject(err);
-    }
-  );
-
+      return Promise.reject(error);
+    });
   return client;
 }
 
 const api = createClient();
 
-// ─── Auth ─────────────────────────────────────────────────────────────────────
-
 export const authApi = {
-  login: (data: LoginDto) =>
-    api.post<AuthResponse>('/auth/login', data).then((r) => r.data),
-
-  register: (data: RegisterDto) =>
-    api.post<AuthResponse>('/auth/register', data).then((r) => r.data),
-
-  me: () => api.get<AuthResponse>('/auth/me').then((r) => r.data),
-
+  login: (data: LoginDto) => api.post<AuthResponse>('/auth/login', data).then(response => response.data),
+  register: (data: RegisterDto) => api.post('/auth/register', data).then(response => response.data),
+  me: async () => {
+    const response = await api.get('/auth/me');
+    return {
+      ...response.data,
+      accessToken: localStorage.getItem(TOKEN_KEY) ?? '',
+      expiresAt: '',
+    } as AuthResponse;
+  },
   saveToken: (token: string) => localStorage.setItem(TOKEN_KEY, token),
   getToken: () => localStorage.getItem(TOKEN_KEY),
   clearToken: () => localStorage.removeItem(TOKEN_KEY),
-  isLoggedIn: () => !!localStorage.getItem(TOKEN_KEY),
+  isLoggedIn: () => Boolean(localStorage.getItem(TOKEN_KEY)),
 };
-
-// ─── Accounts ─────────────────────────────────────────────────────────────────
 
 export const accountsApi = {
-  list: () => api.get<Account[]>('/accounts').then((r) => r.data),
-  get: (id: number) => api.get<Account>(`/accounts/${id}`).then((r) => r.data),
-  create: (data: CreateAccountDto) =>
-    api.post<Account>('/accounts', data).then((r) => r.data),
-  update: (id: number, data: Partial<CreateAccountDto>) =>
-    api.put<Account>(`/accounts/${id}`, data).then((r) => r.data),
+  list: () => api.get<Account[]>('/accounts').then(response => response.data),
+  get: (id: number) => api.get<Account>(`/accounts/${id}`).then(response => response.data),
+  balance: (id: number) => api.get(`/accounts/${id}/balance`).then(response => response.data),
+  create: (data: CreateAccountDto) => api.post<Account>('/accounts', data).then(response => response.data),
 };
 
-// ─── Transactions ─────────────────────────────────────────────────────────────
+export const paymentsApi = {
+  list: (params?: { page?: number; pageSize?: number }) => api.get<Payment[]>('/payments', { params }).then(response => response.data),
+  get: (id: number) => api.get<Payment>(`/payments/${id}`).then(response => response.data),
+  transfer: (data: TransferRequestDto) => api.post<Payment>('/payments/transfer', data, {
+    headers: { 'Idempotency-Key': crypto.randomUUID() },
+  }).then(response => response.data),
+};
 
 export const transactionsApi = {
-  list: (params?: { page?: number; pageSize?: number; accountId?: number }) =>
-    api.get<Transaction[]>('/transactions', { params }).then((r) => r.data),
-
-  get: (id: number) =>
-    api.get<Transaction>(`/transactions/${id}`).then((r) => r.data),
-
-  create: (data: CreateTransactionDto) =>
-    api.post<Transaction>('/transactions', data).then((r) => r.data),
-
-  void: (id: number) =>
-    api.delete<Transaction>(`/transactions/${id}`).then((r) => r.data),
+  list: (params?: { page?: number; pageSize?: number }) => paymentsApi.list(params),
+  get: (id: number) => paymentsApi.get(id),
+  create: (data: TransferRequestDto) => paymentsApi.transfer(data),
 };
 
-// ─── Dashboard ────────────────────────────────────────────────────────────────
-
 export const dashboardApi = {
-  summary: () => api.get<DashboardSummary>('/dashboard/summary').then((r) => r.data),
+  summary: async (): Promise<DashboardSummary> => {
+    const [accounts, recentTransactions] = await Promise.all([
+      accountsApi.list(),
+      paymentsApi.list({ page: 1, pageSize: 8 }),
+    ]);
+    const total = (type: AccountType) => accounts
+      .filter(account => account.type === type)
+      .reduce((sum, account) => sum + account.balance, 0);
+    return {
+      totalAssets: total('Asset'),
+      totalLiabilities: total('Liability'),
+      totalEquity: total('Equity'),
+      totalRevenue: total('Revenue'),
+      totalExpenses: total('Expense'),
+      transactionCount: recentTransactions.length,
+      recentTransactions,
+    };
+  },
 };

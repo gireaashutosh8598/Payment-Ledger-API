@@ -1,54 +1,57 @@
-using AutomatedFinancialLedgerAPI.Models;
-using Microsoft.IdentityModel.Tokens;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
+using AutomatedFinancialLedgerAPI.Domain.Entities;
+using Microsoft.IdentityModel.Tokens;
 
 namespace AutomatedFinancialLedgerAPI.Services;
 
 public interface IJwtService
 {
-    string GenerateToken(AppUser user);
+    (string Token, DateTime ExpiresAt) GenerateToken(AppUser user, IReadOnlyCollection<string> roles);
 }
 
-/// <summary>
-/// Generates signed JWT tokens for authenticated users.
-/// Tokens carry the user's ID, email, and role claims.
-/// </summary>
-public class JwtService : IJwtService
+public sealed class JwtService : IJwtService
 {
-    private readonly IConfiguration _config;
+    private readonly IConfiguration _configuration;
 
-    public JwtService(IConfiguration config)
+    public JwtService(IConfiguration configuration)
     {
-        _config = config;
+        _configuration = configuration;
     }
 
-    public string GenerateToken(AppUser user)
+    public (string Token, DateTime ExpiresAt) GenerateToken(
+        AppUser user,
+        IReadOnlyCollection<string> roles)
     {
-        var key       = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_config["Jwt:Key"]!));
-        var creds     = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-        var expiryMin = int.TryParse(_config["Jwt:ExpiryInMinutes"], out var m) ? m : 60;
+        var key = _configuration["Jwt:Key"]
+            ?? throw new InvalidOperationException("Jwt:Key is not configured.");
+        var expiryMinutes = _configuration.GetValue("Jwt:ExpiryInMinutes", 60);
+        var expiresAt = DateTime.UtcNow.AddMinutes(expiryMinutes);
 
-        var claims = new[]
+        var claims = new List<Claim>
         {
-            new Claim(JwtRegisteredClaimNames.Sub,   user.Id),
-            new Claim(JwtRegisteredClaimNames.Email, user.Email),
-            new Claim(JwtRegisteredClaimNames.Jti,   Guid.NewGuid().ToString()),
-            new Claim(ClaimTypes.NameIdentifier,     user.Id),
-            new Claim(ClaimTypes.Email,              user.Email),
-            new Claim(ClaimTypes.Name,               user.FullName),
-            new Claim(ClaimTypes.Role,               user.Role)
+            new(JwtRegisteredClaimNames.Sub, user.Id),
+            new(ClaimTypes.NameIdentifier, user.Id),
+            new(ClaimTypes.Email, user.Email),
+            new(ClaimTypes.Name, user.FullName),
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N"))
         };
 
-        var token = new JwtSecurityToken(
-            issuer:             _config["Jwt:Issuer"],
-            audience:           _config["Jwt:Audience"],
-            claims:             claims,
-            expires:            DateTime.UtcNow.AddMinutes(expiryMin),
-            signingCredentials: creds
-        );
+        claims.AddRange(roles.Select(role => new Claim(ClaimTypes.Role, role)));
 
-        return new JwtSecurityTokenHandler().WriteToken(token);
+        var credentials = new SigningCredentials(
+            new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key)),
+            SecurityAlgorithms.HmacSha256);
+
+        var token = new JwtSecurityToken(
+            issuer: _configuration["Jwt:Issuer"],
+            audience: _configuration["Jwt:Audience"],
+            claims: claims,
+            notBefore: DateTime.UtcNow,
+            expires: expiresAt,
+            signingCredentials: credentials);
+
+        return (new JwtSecurityTokenHandler().WriteToken(token), expiresAt);
     }
 }

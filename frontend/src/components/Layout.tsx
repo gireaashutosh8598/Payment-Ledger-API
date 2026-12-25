@@ -59,8 +59,8 @@ const Layout: React.FC = () => {
       <div className="border-t border-[#2a2a2a] p-3">
         {!collapsed && (
           <div className="px-2 py-1 mb-2">
-            <p className="text-[#f0f0f0] text-xs font-semibold truncate">{user?.username}</p>
-            <p className="text-[#555] text-xs truncate">{user?.role}</p>
+            <p className="text-[#f0f0f0] text-xs font-semibold truncate">{user?.fullName}</p>
+            <p className="text-[#555] text-xs truncate">{user?.roles.join(', ')}</p>
           </div>
         )}
         <button

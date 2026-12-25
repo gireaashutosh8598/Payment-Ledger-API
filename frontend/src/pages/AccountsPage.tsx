@@ -20,7 +20,7 @@ const AccountsPage: React.FC = () => {
   const [showForm, setShowForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState<CreateAccountDto>({
-    accountNumber: '', accountName: '', accountType: 'Asset', currency: 'USD',
+    accountNumber: '', name: '', type: 'Asset', category: 'Cash', currency: 'USD', openingBalance: 0,
   });
 
   const load = async () => {
@@ -41,7 +41,7 @@ const AccountsPage: React.FC = () => {
     try {
       await accountsApi.create(form);
       setShowForm(false);
-      setForm({ accountNumber: '', accountName: '', accountType: 'Asset', currency: 'USD' });
+      setForm({ accountNumber: '', name: '', type: 'Asset', category: 'Cash', currency: 'USD', openingBalance: 0 });
       await load();
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
@@ -51,8 +51,8 @@ const AccountsPage: React.FC = () => {
 
   const grouped = (Object.keys(TYPE_COLORS) as AccountType[]).map(type => ({
     type,
-    accounts: accounts.filter(a => a.accountType === type),
-    total: accounts.filter(a => a.accountType === type).reduce((sum, a) => sum + a.balance, 0),
+    accounts: accounts.filter(a => a.type === type),
+    total: accounts.filter(a => a.type === type).reduce((sum, a) => sum + a.balance, 0),
   }));
 
   return (
@@ -84,12 +84,12 @@ const AccountsPage: React.FC = () => {
               </div>
               <div>
                 <label className="label">Account Name</label>
-                <input className="input" placeholder="e.g. Cash and Cash Equivalents" value={form.accountName} onChange={set('accountName')} required />
+                <input className="input" placeholder="e.g. Cash and Cash Equivalents" value={form.name} onChange={set('name')} required />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="label">Type</label>
-                  <select className="input" value={form.accountType} onChange={set('accountType')}>
+                  <select className="input" value={form.type} onChange={set('type')}>
                     {Object.keys(TYPE_COLORS).map(t => <option key={t} value={t}>{t}</option>)}
                   </select>
                 </div>
@@ -141,14 +141,14 @@ const AccountsPage: React.FC = () => {
                     {accs.map(a => (
                       <tr key={a.id} className="border-b border-[#1e1e1e] hover:bg-[#1a1a1a] transition-colors">
                         <td className="px-5 py-3 font-mono text-xs text-[#888]">{a.accountNumber}</td>
-                        <td className="px-5 py-3 text-[#f0f0f0] font-medium">{a.accountName}</td>
+                        <td className="px-5 py-3 text-[#f0f0f0] font-medium">{a.name}</td>
                         <td className="px-5 py-3 text-center text-[#555] hidden sm:table-cell">{a.currency}</td>
                         <td className={`px-5 py-3 text-right font-semibold ${a.balance >= 0 ? 'text-[#c8f135]' : 'text-[#ff4d4d]'}`}>
                           {fmt(a.balance, a.currency)}
                         </td>
                         <td className="px-5 py-3 text-center hidden md:table-cell">
-                          <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${a.isActive ? 'bg-[#c8f135]/10 text-[#c8f135]' : 'bg-[#2a2a2a] text-[#555]'}`}>
-                            {a.isActive ? 'Active' : 'Inactive'}
+                          <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${a.status === 'Active' ? 'bg-[#c8f135]/10 text-[#c8f135]' : 'bg-[#2a2a2a] text-[#555]'}`}>
+                            {a.status}
                           </span>
                         </td>
                       </tr>
